@@ -8,6 +8,7 @@ use std::time::Duration;
 /// - `mock:baseline`: accurate, slower, higher cost
 /// - `mock:candidate-pass`: accurate, faster, lower cost
 /// - `mock:candidate-fail`: introduces a deliberate regression on SLA/math cases
+/// - `mock:candidate-bad-schema`: emits non-JSON prose on incident triage cases
 #[derive(Debug, Default)]
 pub struct MockProvider;
 
@@ -28,6 +29,7 @@ impl LlmProvider for MockProvider {
             "baseline" => (45, 0.0045),
             "candidate-pass" => (20, 0.0014),
             "candidate-fail" => (18, 0.0011),
+            "candidate-bad-schema" => (15, 0.0010),
             _ => (25, 0.0020),
         };
 
@@ -36,6 +38,11 @@ impl LlmProvider for MockProvider {
         let lower = req.prompt.to_lowercase();
         let content = if req.model == "candidate-fail" && lower.contains("sla") {
             r#"{"eligible":false,"reason":"47m is under 1 hour, so within standard 99.9% SLA."}"#
+                .to_string()
+        } else if req.model == "candidate-bad-schema"
+            && (lower.contains("pool exhausted") || lower.contains("db.rs:142"))
+        {
+            "Sure! The error looks like a database timeout at db.rs:142 (pool exhausted)."
                 .to_string()
         } else if lower.contains("churn") || lower.contains("arr") {
             r#"{"summary":"Q3 ARR grew 14% to $42M.","risks":["Churn rose from 3.1% to 4.8%"],"citations":["Q3 report"]}"#

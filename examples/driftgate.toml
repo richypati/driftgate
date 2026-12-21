@@ -6,8 +6,11 @@ candidate = "mock:candidate-pass"
 dataset         = "./traces/briefing_agent.jsonl"
 trials_per_case = 3
 concurrency     = 8
-max_rpm         = 60
+max_rpm         = 120
 randomize_ab    = true
+
+[checks]
+json_schema = "./schemas/strict_object.schema.json"
 
 [gate]
 min_deterministic_pass = 0.95

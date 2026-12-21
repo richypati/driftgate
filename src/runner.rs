@@ -1,8 +1,22 @@
 use crate::config::DriftGateConfig;
-use crate::dataset::{load_jsonl, TestCase};
-use crate::provider::{build_provider, CompletionRequest, CompletionResponse};
-use anyhow::Result;
+use crate::dataset::load_jsonl;
+use crate::provider::{build_provider, CompletionRequest, CompletionResponse, LlmProvider};
+use crate::stats::LatencyStats;
+use crate::verifier::{DeterministicCheckResult, DeterministicVerifier};
+use anyhow::{Context, Result};
+use futures::future::try_join_all;
+use governor::clock::DefaultClock;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+
+type DirectRateLimiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
+
+const MAX_RETRIES: usize = 3;
 
 #[derive(Debug, Default, Clone)]
 pub struct EvalOptions {
@@ -13,8 +27,7 @@ pub struct EvalOptions {
 pub struct TrialResult {
     pub trial_index: usize,
     pub response: CompletionResponse,
-    pub missing_entities: Vec<String>,
-    pub deterministic_pass: bool,
+    pub check: DeterministicCheckResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,13 +44,15 @@ pub struct EvalSummary {
     pub candidate_model: String,
     pub total_cases: usize,
     pub trials_per_case: usize,
+    pub concurrency: usize,
+    pub max_rpm: u32,
     pub baseline_pass_rate: f64,
     pub candidate_pass_rate: f64,
     pub candidate_pass_k_rate: f64,
     pub baseline_total_cost_usd: f64,
     pub candidate_total_cost_usd: f64,
-    pub baseline_avg_latency_ms: f64,
-    pub candidate_avg_latency_ms: f64,
+    pub baseline_latency: LatencyStats,
+    pub candidate_latency: LatencyStats,
     pub passed_gate: bool,
     pub cases: Vec<CaseComparison>,
 }
@@ -60,18 +75,20 @@ impl EvalSummary {
         };
 
         let mut out = String::new();
-        out.push_str("============================================================\n");
-        out.push_str("  DriftGate Evaluation Summary (Phase 1 Core Runner)\n");
-        out.push_str("============================================================\n");
+        out.push_str("==================================================================\n");
+        out.push_str("  DriftGate Evaluation Summary\n");
+        out.push_str("==================================================================\n");
         out.push_str(&format!("  Baseline:    {}\n", self.baseline_model));
         out.push_str(&format!("  Candidate:   {}\n", self.candidate_model));
         out.push_str(&format!(
-            "  Workload:    {} cases × {} trials ({} total runs)\n",
+            "  Workload:    {} cases × {} trials ({} runs | concurrency={}, max_rpm={})\n",
             self.total_cases,
             self.trials_per_case,
-            self.total_cases * self.trials_per_case * 2
+            self.total_cases * self.trials_per_case * 2,
+            self.concurrency,
+            self.max_rpm
         ));
-        out.push_str("------------------------------------------------------------\n");
+        out.push_str("------------------------------------------------------------------\n");
         out.push_str(&format!(
             "  Deterministic Pass:  Baseline {:5.1}% | Candidate {:5.1}%\n",
             self.baseline_pass_rate * 100.0,
@@ -83,8 +100,11 @@ impl EvalSummary {
             self.candidate_pass_k_rate * 100.0
         ));
         out.push_str(&format!(
-            "  Avg Latency:         Baseline {:5.0}ms | Candidate {:5.0}ms\n",
-            self.baseline_avg_latency_ms, self.candidate_avg_latency_ms
+            "  Latency P50 / P95:   Baseline {:4}ms / {:4}ms | Candidate {:4}ms / {:4}ms\n",
+            self.baseline_latency.p50_ms,
+            self.baseline_latency.p95_ms,
+            self.candidate_latency.p50_ms,
+            self.candidate_latency.p95_ms
         ));
         out.push_str(&format!(
             "  Estimated Cost:      ${:.4} → ${:.4} ({:+.1}%)\n",
@@ -92,104 +112,213 @@ impl EvalSummary {
             self.candidate_total_cost_usd,
             self.cost_delta_pct()
         ));
-        out.push_str("------------------------------------------------------------\n");
+        out.push_str("------------------------------------------------------------------\n");
         for case in &self.cases {
             let status = if case.candidate_all_passed { "PASS" } else { "FAIL" };
             out.push_str(&format!("  [{status}] {}\n", case.case_id));
             if !case.candidate_all_passed {
                 for t in &case.candidate_trials {
-                    if !t.deterministic_pass {
-                        out.push_str(&format!(
-                            "         trial #{}: missing required entities {:?}\n",
-                            t.trial_index + 1,
-                            t.missing_entities
-                        ));
+                    if !t.check.passed {
+                        if !t.check.missing_entities.is_empty() {
+                            out.push_str(&format!(
+                                "         trial #{}: missing entities {:?}\n",
+                                t.trial_index + 1,
+                                t.check.missing_entities
+                            ));
+                        }
+                        if !t.check.missing_fields.is_empty() {
+                            out.push_str(&format!(
+                                "         trial #{}: missing JSON fields {:?}\n",
+                                t.trial_index + 1,
+                                t.check.missing_fields
+                            ));
+                        }
+                        for err in &t.check.errors {
+                            out.push_str(&format!(
+                                "         trial #{}: {err}\n",
+                                t.trial_index + 1
+                            ));
+                        }
                     }
                 }
             }
         }
-        out.push_str("============================================================\n");
+        out.push_str("==================================================================\n");
         out.push_str(&format!("  VERDICT: {verdict}\n"));
-        out.push_str("============================================================");
+        out.push_str("==================================================================");
         out
     }
 }
 
+async fn complete_with_retry(
+    provider: &Arc<dyn LlmProvider>,
+    limiter: &Option<Arc<DirectRateLimiter>>,
+    semaphore: &Arc<Semaphore>,
+    req: &CompletionRequest,
+) -> Result<CompletionResponse> {
+    let mut attempt = 0usize;
+    loop {
+        let _permit = semaphore
+            .acquire()
+            .await
+            .context("worker semaphore closed unexpectedly")?;
+
+        if let Some(rl) = limiter {
+            rl.until_ready().await;
+        }
+
+        match provider.complete(req).await {
+            Ok(resp) => return Ok(resp),
+            Err(err) => {
+                attempt += 1;
+                if attempt >= MAX_RETRIES {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "provider '{}' failed after {} attempts for model '{}'",
+                            provider.name(),
+                            MAX_RETRIES,
+                            req.model
+                        )
+                    });
+                }
+                drop(_permit);
+                let backoff_ms = 200u64 * (1u64 << (attempt - 1));
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            }
+        }
+    }
+}
+
 pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSummary> {
-    let cases = load_jsonl(&cfg.execution.dataset)?;
-    let (baseline_provider, baseline_model_name) = build_provider(&cfg.models.baseline)?;
-    let (candidate_provider, candidate_model_name) = build_provider(&cfg.models.candidate)?;
+    let cases = Arc::new(load_jsonl(&cfg.execution.dataset)?);
+    let verifier = Arc::new(DeterministicVerifier::from_config(&cfg.checks)?);
+
+    let (base_prov_box, baseline_model_name) = build_provider(&cfg.models.baseline)?;
+    let (cand_prov_box, candidate_model_name) = build_provider(&cfg.models.candidate)?;
+    let baseline_provider: Arc<dyn LlmProvider> = Arc::from(base_prov_box);
+    let candidate_provider: Arc<dyn LlmProvider> = Arc::from(cand_prov_box);
+
+    let semaphore = Arc::new(Semaphore::new(cfg.execution.concurrency));
+    let limiter = NonZeroU32::new(cfg.execution.max_rpm)
+        .map(|rpm| Arc::new(RateLimiter::direct(Quota::per_minute(rpm))));
 
     let trials = cfg.execution.trials_per_case;
-    let mut comparisons = Vec::with_capacity(cases.len());
+    let total_cases = cases.len();
 
+    // Fan out all (case_idx, trial_idx) jobs concurrently, bounded by semaphore & rate limiter.
+    let mut handles = Vec::with_capacity(total_cases * trials);
+    for case_idx in 0..total_cases {
+        for trial_idx in 0..trials {
+            let cases = Arc::clone(&cases);
+            let verifier = Arc::clone(&verifier);
+            let base_p = Arc::clone(&baseline_provider);
+            let cand_p = Arc::clone(&candidate_provider);
+            let sem = Arc::clone(&semaphore);
+            let rl = limiter.clone();
+            let base_model = baseline_model_name.clone();
+            let cand_model = candidate_model_name.clone();
+            let temp = opts.temperature;
+
+            handles.push(tokio::spawn(async move {
+                let case = &cases[case_idx];
+                let base_req = CompletionRequest {
+                    model: base_model,
+                    system_prompt: case.system_prompt.clone(),
+                    prompt: case.input.clone(),
+                    temperature: temp,
+                };
+                let cand_req = CompletionRequest {
+                    model: cand_model,
+                    system_prompt: case.system_prompt.clone(),
+                    prompt: case.input.clone(),
+                    temperature: temp,
+                };
+
+                let (base_resp, cand_resp) = tokio::try_join!(
+                    complete_with_retry(&base_p, &rl, &sem, &base_req),
+                    complete_with_retry(&cand_p, &rl, &sem, &cand_req)
+                )?;
+
+                let base_check = verifier.verify(case, &base_resp.content);
+                let cand_check = verifier.verify(case, &cand_resp.content);
+
+                Ok::<(usize, TrialResult, TrialResult), anyhow::Error>((
+                    case_idx,
+                    TrialResult {
+                        trial_index: trial_idx,
+                        response: base_resp,
+                        check: base_check,
+                    },
+                    TrialResult {
+                        trial_index: trial_idx,
+                        response: cand_resp,
+                        check: cand_check,
+                    },
+                ))
+            }));
+        }
+    }
+
+    let joined = try_join_all(handles)
+        .await
+        .context("a concurrent evaluation worker panicked")?;
+
+    let mut per_case_base: Vec<Vec<TrialResult>> = vec![Vec::with_capacity(trials); total_cases];
+    let mut per_case_cand: Vec<Vec<TrialResult>> = vec![Vec::with_capacity(trials); total_cases];
+
+    for item in joined {
+        let (case_idx, base_trial, cand_trial) = item?;
+        per_case_base[case_idx].push(base_trial);
+        per_case_cand[case_idx].push(cand_trial);
+    }
+
+    let mut comparisons = Vec::with_capacity(total_cases);
     let mut base_passes = 0usize;
     let mut cand_passes = 0usize;
     let mut cand_all_passed_cases = 0usize;
-    let mut total_runs_per_model = 0usize;
     let mut base_cost = 0.0f64;
     let mut cand_cost = 0.0f64;
-    let mut base_latency_sum = 0u64;
-    let mut cand_latency_sum = 0u64;
+    let mut base_latencies = Vec::with_capacity(total_cases * trials);
+    let mut cand_latencies = Vec::with_capacity(total_cases * trials);
 
-    for case in &cases {
-        let mut baseline_trials = Vec::with_capacity(trials);
-        let mut candidate_trials = Vec::with_capacity(trials);
+    for case_idx in 0..total_cases {
+        let mut b_trials = std::mem::take(&mut per_case_base[case_idx]);
+        let mut c_trials = std::mem::take(&mut per_case_cand[case_idx]);
+        b_trials.sort_by_key(|t| t.trial_index);
+        c_trials.sort_by_key(|t| t.trial_index);
 
-        for trial_idx in 0..trials {
-            let base_req = CompletionRequest {
-                model: baseline_model_name.clone(),
-                system_prompt: case.system_prompt.clone(),
-                prompt: case.input.clone(),
-                temperature: opts.temperature,
-            };
-            let cand_req = CompletionRequest {
-                model: candidate_model_name.clone(),
-                system_prompt: case.system_prompt.clone(),
-                prompt: case.input.clone(),
-                temperature: opts.temperature,
-            };
-
-            let (base_resp, cand_resp) = tokio::try_join!(
-                baseline_provider.complete(&base_req),
-                candidate_provider.complete(&cand_req)
-            )?;
-
-            let base_trial = evaluate_deterministic(trial_idx, case, base_resp);
-            let cand_trial = evaluate_deterministic(trial_idx, case, cand_resp);
-
-            if base_trial.deterministic_pass {
+        for t in &b_trials {
+            if t.check.passed {
                 base_passes += 1;
             }
-            if cand_trial.deterministic_pass {
+            base_cost += t.response.estimated_cost_usd;
+            base_latencies.push(t.response.latency_ms);
+        }
+        for t in &c_trials {
+            if t.check.passed {
                 cand_passes += 1;
             }
-            base_cost += base_trial.response.estimated_cost_usd;
-            cand_cost += cand_trial.response.estimated_cost_usd;
-            base_latency_sum += base_trial.response.latency_ms;
-            cand_latency_sum += cand_trial.response.latency_ms;
-            total_runs_per_model += 1;
-
-            baseline_trials.push(base_trial);
-            candidate_trials.push(cand_trial);
+            cand_cost += t.response.estimated_cost_usd;
+            cand_latencies.push(t.response.latency_ms);
         }
 
-        let candidate_all_passed = candidate_trials.iter().all(|t| t.deterministic_pass);
+        let candidate_all_passed = c_trials.iter().all(|t| t.check.passed);
         if candidate_all_passed {
             cand_all_passed_cases += 1;
         }
 
         comparisons.push(CaseComparison {
-            case_id: case.id.clone(),
-            baseline_trials,
-            candidate_trials,
+            case_id: cases[case_idx].id.clone(),
+            baseline_trials: b_trials,
+            candidate_trials: c_trials,
             candidate_all_passed,
         });
     }
 
+    let total_runs_per_model = (total_cases * trials).max(1);
     let baseline_pass_rate = base_passes as f64 / total_runs_per_model as f64;
     let candidate_pass_rate = cand_passes as f64 / total_runs_per_model as f64;
-    let candidate_pass_k_rate = cand_all_passed_cases as f64 / cases.len() as f64;
+    let candidate_pass_k_rate = cand_all_passed_cases as f64 / total_cases.max(1) as f64;
 
     let cost_ok = match cfg.gate.max_cost_increase_pct {
         Some(max_inc) => {
@@ -210,38 +339,18 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     Ok(EvalSummary {
         baseline_model: cfg.models.baseline.clone(),
         candidate_model: cfg.models.candidate.clone(),
-        total_cases: cases.len(),
+        total_cases,
         trials_per_case: trials,
+        concurrency: cfg.execution.concurrency,
+        max_rpm: cfg.execution.max_rpm,
         baseline_pass_rate,
         candidate_pass_rate,
         candidate_pass_k_rate,
         baseline_total_cost_usd: base_cost,
         candidate_total_cost_usd: cand_cost,
-        baseline_avg_latency_ms: base_latency_sum as f64 / total_runs_per_model as f64,
-        candidate_avg_latency_ms: cand_latency_sum as f64 / total_runs_per_model as f64,
+        baseline_latency: LatencyStats::from_samples(&base_latencies),
+        candidate_latency: LatencyStats::from_samples(&cand_latencies),
         passed_gate,
         cases: comparisons,
     })
-}
-
-fn evaluate_deterministic(
-    trial_index: usize,
-    case: &TestCase,
-    response: CompletionResponse,
-) -> TrialResult {
-    let lower = response.content.to_lowercase();
-    let missing_entities: Vec<String> = case
-        .must_contain
-        .iter()
-        .filter(|needle| !lower.contains(&needle.to_lowercase()))
-        .cloned()
-        .collect();
-
-    let deterministic_pass = missing_entities.is_empty();
-    TrialResult {
-        trial_index,
-        response,
-        missing_entities,
-        deterministic_pass,
-    }
 }
