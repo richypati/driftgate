@@ -29,9 +29,8 @@ impl DeterministicVerifier {
                 let raw = fs::read_to_string(path).with_context(|| {
                     format!("failed to read JSON schema file: {}", path.display())
                 })?;
-                let schema_val: Value = serde_json::from_str(&raw).with_context(|| {
-                    format!("invalid JSON in schema file: {}", path.display())
-                })?;
+                let schema_val: Value = serde_json::from_str(&raw)
+                    .with_context(|| format!("invalid JSON in schema file: {}", path.display()))?;
                 let compiled = jsonschema::validator_for(&schema_val).with_context(|| {
                     format!("failed to compile JSON schema: {}", path.display())
                 })?;

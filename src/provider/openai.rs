@@ -16,8 +16,8 @@ impl OpenAiProvider {
     pub fn from_env() -> Result<Self> {
         let api_key = env::var("OPENAI_API_KEY")
             .context("OPENAI_API_KEY environment variable is required for 'openai:*' models")?;
-        let base_url = env::var("OPENAI_BASE_URL")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+        let base_url =
+            env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
         Ok(Self {
             client: Client::new(),
             api_key,

@@ -103,8 +103,9 @@ pub async fn evaluate_pair(
     if baseline_output.trim() == candidate_output.trim() {
         return Ok(JudgeVerdict {
             winner: JudgeWinner::Tie,
-            reason: "Baseline and candidate outputs are identical (short-circuited without judge call)."
-                .to_string(),
+            reason:
+                "Baseline and candidate outputs are identical (short-circuited without judge call)."
+                    .to_string(),
             position_swapped: false,
             latency_ms: 0,
             cost_usd: 0.0,

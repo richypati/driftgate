@@ -9,7 +9,10 @@ pub fn write_markdown_report(summary: &EvalSummary, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create directory for report: {}", parent.display())
+                format!(
+                    "failed to create directory for report: {}",
+                    parent.display()
+                )
             })?;
         }
     }
@@ -22,7 +25,10 @@ pub fn write_html_report(summary: &EvalSummary, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create directory for report: {}", parent.display())
+                format!(
+                    "failed to create directory for report: {}",
+                    parent.display()
+                )
             })?;
         }
     }
@@ -110,11 +116,7 @@ pub fn render_markdown(summary: &EvalSummary) -> String {
         } else {
             "FAIL"
         };
-        let det_passed = c
-            .candidate_trials
-            .iter()
-            .filter(|t| t.check.passed)
-            .count();
+        let det_passed = c.candidate_trials.iter().filter(|t| t.check.passed).count();
         let det_str = format!("{}/{}", det_passed, c.candidate_trials.len());
 
         let (judge_str, note) = if let Some(first_loss) = c

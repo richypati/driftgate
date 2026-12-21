@@ -77,7 +77,10 @@ mod tests {
 
         let sim_close = cosine_similarity(base, close);
         let sim_far = cosine_similarity(base, far);
-        assert!(sim_close > 0.65, "expected close paraphrase > 0.65, got {sim_close}");
+        assert!(
+            sim_close > 0.65,
+            "expected close paraphrase > 0.65, got {sim_close}"
+        );
         assert!(sim_close > sim_far + 0.5);
     }
 }

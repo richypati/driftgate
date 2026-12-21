@@ -11,7 +11,10 @@ async fn mock_candidate_pass_satisfies_migration_gate_with_judge() {
 
     assert_eq!(summary.total_cases, 3);
     assert_eq!(summary.trials_per_case, 3);
-    assert!(summary.passed_gate, "expected mock:candidate-pass to pass gate");
+    assert!(
+        summary.passed_gate,
+        "expected mock:candidate-pass to pass gate"
+    );
     assert_eq!(summary.candidate_pass_rate, 1.0);
     assert_eq!(summary.candidate_pass_k_rate, 1.0);
     assert!(summary.cost_delta_pct() < 0.0);
@@ -37,11 +40,17 @@ async fn mock_candidate_fail_blocks_migration_gate_and_judge_catches_regression(
 
     let summary = run_eval(&cfg, EvalOptions::default()).await.unwrap();
 
-    assert!(!summary.passed_gate, "expected mock:candidate-fail to fail gate");
+    assert!(
+        !summary.passed_gate,
+        "expected mock:candidate-fail to fail gate"
+    );
     assert!(summary.candidate_pass_k_rate < 0.90);
 
     let judge = summary.judge.as_ref().expect("expected judge summary");
-    assert_eq!(judge.baseline_wins, 3, "expected judge to catch all 3 SLA trials");
+    assert_eq!(
+        judge.baseline_wins, 3,
+        "expected judge to catch all 3 SLA trials"
+    );
     assert!(judge.win_or_tie_rate < 0.85);
 
     let sla_case = summary
@@ -65,7 +74,10 @@ async fn mock_candidate_bad_schema_triggers_json_schema_failure() {
 
     let summary = run_eval(&cfg, EvalOptions::default()).await.unwrap();
 
-    assert!(!summary.passed_gate, "expected invalid JSON output to fail gate");
+    assert!(
+        !summary.passed_gate,
+        "expected invalid JSON output to fail gate"
+    );
     let triage = summary
         .cases
         .iter()

@@ -13,8 +13,9 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn from_env() -> Result<Self> {
-        let api_key = env::var("GEMINI_API_KEY")
-            .context("GEMINI_API_KEY environment variable is required for 'google:*' / 'gemini:*' models")?;
+        let api_key = env::var("GEMINI_API_KEY").context(
+            "GEMINI_API_KEY environment variable is required for 'google:*' / 'gemini:*' models",
+        )?;
         Ok(Self {
             client: Client::new(),
             api_key,

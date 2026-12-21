@@ -30,9 +30,8 @@ pub fn load_jsonl(path: &Path) -> Result<Vec<TestCase>> {
         if trimmed.is_empty() {
             continue;
         }
-        let case: TestCase = serde_json::from_str(trimmed).with_context(|| {
-            format!("invalid JSON on line {line_num} of {}", path.display())
-        })?;
+        let case: TestCase = serde_json::from_str(trimmed)
+            .with_context(|| format!("invalid JSON on line {line_num} of {}", path.display()))?;
         cases.push(case);
     }
 

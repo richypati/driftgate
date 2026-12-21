@@ -46,6 +46,9 @@ flowchart LR
 
 ## Quick Start
 
+### 0. Download a Prebuilt Binary (macOS, Linux, Windows)
+Grab the latest single binary from [GitHub Releases](https://github.com/richypati/driftgate/releases/latest) (no Rust, Python, or Node runtime required).
+
 ### 1. Run locally with zero API keys (`mock` provider)
 ```bash
 # Safe migration scenario (exits 0)
@@ -93,6 +96,8 @@ Options:
       --candidate <SPEC>    Override candidate model (<provider>:<model>)
       --judge <SPEC>        Override judge model (<provider>:<model>)
       --trials <N>          Override trials per test case (computes pass^N)
+      --temperature <T>     Override sampling temperature (e.g. 0.0 for deterministic runs)
+      --strip-fences        Strip ```json markdown fences before schema validation
       --mock                Force built-in mock providers (no API keys needed)
       --report-html <PATH>  Write self-contained HTML Migration Readiness Report
       --report-md <PATH>    Write GitHub-flavored Markdown report (great for PRs)

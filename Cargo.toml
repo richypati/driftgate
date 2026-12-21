@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Zero-dependency Rust CLI for LLM model migration and regression gating"
 license = "MIT"
+repository = "https://github.com/richypati/driftgate"
+readme = "README.md"
+keywords = ["llm", "evaluation", "cli", "ci-cd", "ai"]
+categories = ["command-line-utilities", "development-tools::testing"]
 
 [dependencies]
 anyhow = "1"
