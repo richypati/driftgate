@@ -1,0 +1,44 @@
+name: DriftGate CI & Model Migration Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit and integration tests
+        run: cargo test --locked || cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Run DriftGate migration gate (mock suite)
+        run: |
+          ./target/release/driftgate eval \
+            --config examples/driftgate.toml \
+            --report-html reports/migration-report.html \
+            --report-md reports/migration-report.md
+
+      - name: Publish Markdown report to GitHub Step Summary
+        if: always()
+        run: |
+          if [ -f reports/migration-report.md ]; then
+            cat reports/migration-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload HTML Migration Readiness Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: driftgate-migration-report
+          path: reports/migration-report.html

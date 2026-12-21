@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use driftgate::config::DriftGateConfig;
+use driftgate::report::{write_html_report, write_markdown_report};
 use driftgate::runner::{run_eval, EvalOptions};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,6 +44,14 @@ enum Commands {
         /// Force built-in mock provider (no API keys required)
         #[arg(long, default_value_t = false)]
         mock: bool,
+
+        /// Write a self-contained HTML Migration Readiness Report to this path
+        #[arg(long)]
+        report_html: Option<PathBuf>,
+
+        /// Write a GitHub-flavored Markdown report to this path
+        #[arg(long)]
+        report_md: Option<PathBuf>,
     },
 }
 
@@ -68,6 +77,8 @@ async fn run() -> Result<ExitCode> {
             judge,
             trials,
             mock,
+            report_html,
+            report_md,
         } => {
             let mut cfg = DriftGateConfig::from_file(&config)?;
             if let Some(b) = baseline {
@@ -103,6 +114,15 @@ async fn run() -> Result<ExitCode> {
 
             let summary = run_eval(&cfg, EvalOptions::default()).await?;
             println!("{}", summary.format_terminal_summary());
+
+            if let Some(html_path) = report_html {
+                write_html_report(&summary, &html_path)?;
+                println!("Wrote HTML report → {}", html_path.display());
+            }
+            if let Some(md_path) = report_md {
+                write_markdown_report(&summary, &md_path)?;
+                println!("Wrote Markdown report → {}", md_path.display());
+            }
 
             if summary.passed_gate {
                 Ok(ExitCode::SUCCESS)

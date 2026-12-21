@@ -1,5 +1,6 @@
 use driftgate::config::DriftGateConfig;
 use driftgate::judge::JudgeWinner;
+use driftgate::report::{render_html, render_markdown};
 use driftgate::runner::{run_eval, EvalOptions};
 use std::path::Path;
 
@@ -16,9 +17,17 @@ async fn mock_candidate_pass_satisfies_migration_gate_with_judge() {
     assert!(summary.cost_delta_pct() < 0.0);
     assert!(summary.baseline_latency.p95_ms >= summary.candidate_latency.p95_ms);
 
-    let judge = summary.judge.expect("expected judge summary");
+    let judge = summary.judge.as_ref().expect("expected judge summary");
     assert_eq!(judge.baseline_wins, 0);
     assert_eq!(judge.win_or_tie_rate, 1.0);
+
+    let md = render_markdown(&summary);
+    assert!(md.contains("SAFE TO MIGRATE"));
+    assert!(md.contains("case-01-q3-exec-briefing"));
+
+    let html = render_html(&summary);
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("SAFE TO MIGRATE"));
 }
 
 #[tokio::test]
@@ -31,7 +40,7 @@ async fn mock_candidate_fail_blocks_migration_gate_and_judge_catches_regression(
     assert!(!summary.passed_gate, "expected mock:candidate-fail to fail gate");
     assert!(summary.candidate_pass_k_rate < 0.90);
 
-    let judge = summary.judge.expect("expected judge summary");
+    let judge = summary.judge.as_ref().expect("expected judge summary");
     assert_eq!(judge.baseline_wins, 3, "expected judge to catch all 3 SLA trials");
     assert!(judge.win_or_tie_rate < 0.85);
 
@@ -44,6 +53,9 @@ async fn mock_candidate_fail_blocks_migration_gate_and_judge_catches_regression(
         .judge_verdicts
         .iter()
         .all(|v| v.winner == JudgeWinner::BaselineWin));
+
+    let html = render_html(&summary);
+    assert!(html.contains("HOLD — REGRESSION DETECTED"));
 }
 
 #[tokio::test]
