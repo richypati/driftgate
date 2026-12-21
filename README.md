@@ -1,8 +1,20 @@
+<p align="center">
+  <img src="assets/driftgate-banner.png" alt="DriftGate — Zero-Dependency Rust CLI for LLM Migration & Regression Gating" width="100%" />
+</p>
+
 # DriftGate
 
 **A fast, zero-dependency Rust CLI for LLM model migration and regression gating.**
 
-Before you switch an AI agent or prompt from Model A to Model B (e.g., `openai:gpt-4o` → `google:gemini-2.5-flash`), **DriftGate** replays your real trace dataset across both models, checks hard deterministic contracts, runs a **temperature-0 blind pairwise judge** with A/B order swapping, and emits a **Migration Readiness Report** plus a strict CI/CD exit code (`0` = safe to migrate, `1` = regression detected).
+Before you switch an AI agent or prompt from Model A to Model B (e.g., `openai:gpt-4o` → `google:gemini-2.5-flash`, or `qwen2.5:3b` → `qwen2.5:1.5b`), **DriftGate** replays your real trace dataset across both models, checks hard deterministic contracts, computes local semantic similarity, runs a **temperature-0 blind pairwise judge** with A/B order swapping, and emits a **Migration Readiness Report** plus a strict CI/CD exit code (`0` = safe to migrate, `1` = regression detected).
+
+---
+
+## Demo
+
+<p align="center">
+  <img src="assets/driftgate-demo.gif" alt="DriftGate CLI Demo — Safe Migration vs Regression Hold" width="100%" />
+</p>
 
 ---
 
