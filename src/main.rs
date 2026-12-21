@@ -25,21 +25,29 @@ enum Commands {
         #[arg(short, long, default_value = "driftgate.toml")]
         config: PathBuf,
 
-        /// Override baseline model (e.g. openai:gpt-4o or mock:baseline)
+        /// Override baseline model (e.g. openai:qwen2.5:3b or mock:baseline)
         #[arg(long)]
         baseline: Option<String>,
 
-        /// Override candidate model (e.g. google:gemini-2.5-flash or mock:candidate-pass)
+        /// Override candidate model (e.g. openai:qwen2.5:1.5b or mock:candidate-pass)
         #[arg(long)]
         candidate: Option<String>,
 
-        /// Override judge model (e.g. openai:gpt-4o or mock:judge)
+        /// Override judge model (e.g. openai:gemma3:4b or mock:judge)
         #[arg(long)]
         judge: Option<String>,
 
         /// Override number of trials per test case
         #[arg(long)]
         trials: Option<usize>,
+
+        /// Override sampling temperature for baseline & candidate (e.g. 0.0)
+        #[arg(long)]
+        temperature: Option<f32>,
+
+        /// Strip ```json markdown fences before schema validation
+        #[arg(long, default_value_t = false)]
+        strip_fences: bool,
 
         /// Force built-in mock provider (no API keys required)
         #[arg(long, default_value_t = false)]
@@ -76,6 +84,8 @@ async fn run() -> Result<ExitCode> {
             candidate,
             judge,
             trials,
+            temperature,
+            strip_fences,
             mock,
             report_html,
             report_md,
@@ -92,6 +102,12 @@ async fn run() -> Result<ExitCode> {
             }
             if let Some(t) = trials {
                 cfg.execution.trials_per_case = t;
+            }
+            if let Some(temp) = temperature {
+                cfg.execution.temperature = Some(temp);
+            }
+            if strip_fences {
+                cfg.checks.strip_markdown_fences = true;
             }
             if mock {
                 if !cfg.models.baseline.starts_with("mock:") {
@@ -112,7 +128,7 @@ async fn run() -> Result<ExitCode> {
             }
             cfg.validate()?;
 
-            let summary = run_eval(&cfg, EvalOptions::default()).await?;
+            let summary = run_eval(&cfg, EvalOptions { temperature }).await?;
             println!("{}", summary.format_terminal_summary());
 
             if let Some(html_path) = report_html {

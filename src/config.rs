@@ -20,7 +20,7 @@ pub struct ModelsConfig {
     pub baseline: String,
     /// Format: "<provider>:<model>", e.g. "google:gemini-2.5-flash" or "mock:candidate-pass"
     pub candidate: String,
-    /// Optional judge model for Phase 3 blind pairwise evaluation
+    /// Optional judge model for blind pairwise evaluation
     pub judge: Option<String>,
 }
 
@@ -35,6 +35,9 @@ pub struct ExecutionConfig {
     pub max_rpm: u32,
     #[serde(default = "default_true")]
     pub randomize_ab: bool,
+    /// Optional sampling temperature (e.g. 0.0 for deterministic reproducibility)
+    #[serde(default)]
+    pub temperature: Option<f32>,
 }
 
 impl Default for ExecutionConfig {
@@ -45,6 +48,7 @@ impl Default for ExecutionConfig {
             concurrency: default_concurrency(),
             max_rpm: default_max_rpm(),
             randomize_ab: true,
+            temperature: None,
         }
     }
 }
@@ -54,6 +58,9 @@ pub struct ChecksConfig {
     pub json_schema: Option<PathBuf>,
     #[serde(default)]
     pub required_fields: Vec<String>,
+    /// If true, strips ```json ... ``` fences before JSON Schema validation while still tracking fence leaks
+    #[serde(default)]
+    pub strip_markdown_fences: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +71,9 @@ pub struct GateConfig {
     pub min_pass_k: f64,
     #[serde(default = "default_min_judge")]
     pub min_judge_win_or_tie: f64,
+    /// Optional minimum average semantic similarity (0.0–1.0) between baseline and candidate
+    #[serde(default)]
+    pub min_semantic_similarity: Option<f64>,
     pub max_cost_increase_pct: Option<f64>,
 }
 
@@ -73,6 +83,7 @@ impl Default for GateConfig {
             min_deterministic_pass: default_min_det(),
             min_pass_k: default_min_pass_k(),
             min_judge_win_or_tie: default_min_judge(),
+            min_semantic_similarity: None,
             max_cost_increase_pct: None,
         }
     }
@@ -107,7 +118,6 @@ impl DriftGateConfig {
         let mut cfg: Self = toml::from_str(&raw)
             .with_context(|| format!("failed to parse TOML config: {}", path.display()))?;
 
-        // Resolve relative paths against the config file's parent directory
         if let Some(parent) = path.parent() {
             if cfg.execution.dataset.is_relative() {
                 cfg.execution.dataset = parent.join(&cfg.execution.dataset);
@@ -134,6 +144,11 @@ impl DriftGateConfig {
         }
         if self.execution.concurrency == 0 {
             bail!("execution.concurrency must be >= 1");
+        }
+        if let Some(sim) = self.gate.min_semantic_similarity {
+            if !(0.0..=1.0).contains(&sim) {
+                bail!("gate.min_semantic_similarity must be between 0.0 and 1.0");
+            }
         }
         Ok(())
     }
@@ -162,9 +177,9 @@ mod tests {
 
     #[test]
     fn parses_model_spec_correctly() {
-        let (p, m) = parse_model_spec("openai:gpt-4o").unwrap();
+        let (p, m) = parse_model_spec("openai:qwen2.5:3b").unwrap();
         assert_eq!(p, "openai");
-        assert_eq!(m, "gpt-4o");
+        assert_eq!(m, "qwen2.5:3b");
     }
 
     #[test]

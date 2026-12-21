@@ -1,7 +1,9 @@
+use crate::advisor::generate_recommendations;
 use crate::config::DriftGateConfig;
 use crate::dataset::load_jsonl;
 use crate::judge::{evaluate_pair, JudgeVerdict, JudgeWinner};
 use crate::provider::{build_provider, CompletionRequest, CompletionResponse, LlmProvider};
+use crate::similarity::cosine_similarity;
 use crate::stats::LatencyStats;
 use crate::verifier::{DeterministicCheckResult, DeterministicVerifier};
 use anyhow::{Context, Result};
@@ -37,6 +39,7 @@ pub struct CaseComparison {
     pub baseline_trials: Vec<TrialResult>,
     pub candidate_trials: Vec<TrialResult>,
     pub judge_verdicts: Vec<JudgeVerdict>,
+    pub avg_semantic_similarity: f64,
     pub candidate_all_passed: bool,
 }
 
@@ -58,14 +61,17 @@ pub struct EvalSummary {
     pub trials_per_case: usize,
     pub concurrency: usize,
     pub max_rpm: u32,
+    pub temperature: Option<f32>,
     pub baseline_pass_rate: f64,
     pub candidate_pass_rate: f64,
     pub candidate_pass_k_rate: f64,
+    pub avg_semantic_similarity: f64,
     pub baseline_total_cost_usd: f64,
     pub candidate_total_cost_usd: f64,
     pub baseline_latency: LatencyStats,
     pub candidate_latency: LatencyStats,
     pub judge: Option<JudgeSummary>,
+    pub recommendations: Vec<String>,
     pub passed_gate: bool,
     pub cases: Vec<CaseComparison>,
 }
@@ -87,6 +93,11 @@ impl EvalSummary {
             "FAIL — HOLD MIGRATION (exit code 1)"
         };
 
+        let temp_str = match self.temperature {
+            Some(t) => format!("{t:.2}"),
+            None => "default".to_string(),
+        };
+
         let mut out = String::new();
         out.push_str("==================================================================\n");
         out.push_str("  DriftGate Evaluation Summary\n");
@@ -97,12 +108,8 @@ impl EvalSummary {
             out.push_str(&format!("  Judge (T=0): {}\n", j.model));
         }
         out.push_str(&format!(
-            "  Workload:    {} cases × {} trials ({} runs | concurrency={}, max_rpm={})\n",
-            self.total_cases,
-            self.trials_per_case,
-            self.total_cases * self.trials_per_case * 2,
-            self.concurrency,
-            self.max_rpm
+            "  Workload:    {} cases × {} trials (temp={}, concurrency={}, max_rpm={})\n",
+            self.total_cases, self.trials_per_case, temp_str, self.concurrency, self.max_rpm
         ));
         out.push_str("------------------------------------------------------------------\n");
         out.push_str(&format!(
@@ -114,6 +121,10 @@ impl EvalSummary {
             "  Consistency pass^{}:  Candidate {:5.1}%\n",
             self.trials_per_case,
             self.candidate_pass_k_rate * 100.0
+        ));
+        out.push_str(&format!(
+            "  Semantic Similarity: {:5.1}% (local cosine baseline vs candidate)\n",
+            self.avg_semantic_similarity * 100.0
         ));
         if let Some(j) = &self.judge {
             out.push_str(&format!(
@@ -148,7 +159,11 @@ impl EvalSummary {
             } else {
                 "FAIL"
             };
-            out.push_str(&format!("  [{status}] {}\n", case.case_id));
+            out.push_str(&format!(
+                "  [{status}] {} (sim={:.0}%)\n",
+                case.case_id,
+                case.avg_semantic_similarity * 100.0
+            ));
             if !case.candidate_all_passed {
                 for t in &case.candidate_trials {
                     if !t.check.passed {
@@ -186,6 +201,13 @@ impl EvalSummary {
                         first_loss.position_swapped, first_loss.reason
                     ));
                 }
+            }
+        }
+        if !self.recommendations.is_empty() {
+            out.push_str("------------------------------------------------------------------\n");
+            out.push_str("  Prompt & Config Recommendations:\n");
+            for rec in &self.recommendations {
+                out.push_str(&format!("  • {rec}\n"));
             }
         }
         out.push_str("==================================================================\n");
@@ -258,8 +280,8 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     let trials = cfg.execution.trials_per_case;
     let total_cases = cases.len();
     let randomize_ab = cfg.execution.randomize_ab;
+    let effective_temp = opts.temperature.or(cfg.execution.temperature);
 
-    // Fan out all (case_idx, trial_idx) jobs concurrently, bounded by semaphore & rate limiter.
     let mut handles = Vec::with_capacity(total_cases * trials);
     for case_idx in 0..total_cases {
         for trial_idx in 0..trials {
@@ -274,7 +296,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
             let rl = limiter.clone();
             let base_model = baseline_model_name.clone();
             let cand_model = candidate_model_name.clone();
-            let temp = opts.temperature;
+            let temp = effective_temp;
 
             handles.push(tokio::spawn(async move {
                 let case = &cases[case_idx];
@@ -298,6 +320,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
 
                 let base_check = verifier.verify(case, &base_resp.content);
                 let cand_check = verifier.verify(case, &cand_resp.content);
+                let sim = cosine_similarity(&base_resp.content, &cand_resp.content);
 
                 let verdict = match judge_pair {
                     Some((jp, jm)) => {
@@ -324,7 +347,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
                     None => None,
                 };
 
-                Ok::<(usize, TrialResult, TrialResult, Option<JudgeVerdict>), anyhow::Error>((
+                Ok::<(usize, TrialResult, TrialResult, f64, Option<JudgeVerdict>), anyhow::Error>((
                     case_idx,
                     TrialResult {
                         trial_index: trial_idx,
@@ -336,6 +359,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
                         response: cand_resp,
                         check: cand_check,
                     },
+                    sim,
                     verdict,
                 ))
             }));
@@ -348,12 +372,14 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
 
     let mut per_case_base: Vec<Vec<TrialResult>> = vec![Vec::with_capacity(trials); total_cases];
     let mut per_case_cand: Vec<Vec<TrialResult>> = vec![Vec::with_capacity(trials); total_cases];
+    let mut per_case_sims: Vec<Vec<f64>> = vec![Vec::with_capacity(trials); total_cases];
     let mut per_case_judge: Vec<Vec<JudgeVerdict>> = vec![Vec::with_capacity(trials); total_cases];
 
     for item in joined {
-        let (case_idx, base_trial, cand_trial, verdict) = item?;
+        let (case_idx, base_trial, cand_trial, sim, verdict) = item?;
         per_case_base[case_idx].push(base_trial);
         per_case_cand[case_idx].push(cand_trial);
+        per_case_sims[case_idx].push(sim);
         if let Some(v) = verdict {
             per_case_judge[case_idx].push(v);
         }
@@ -367,6 +393,8 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     let mut cand_cost = 0.0f64;
     let mut base_latencies = Vec::with_capacity(total_cases * trials);
     let mut cand_latencies = Vec::with_capacity(total_cases * trials);
+    let mut sim_sum = 0.0f64;
+    let mut sim_count = 0usize;
 
     let mut judge_cand_wins = 0usize;
     let mut judge_ties = 0usize;
@@ -376,6 +404,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     for case_idx in 0..total_cases {
         let mut b_trials = std::mem::take(&mut per_case_base[case_idx]);
         let mut c_trials = std::mem::take(&mut per_case_cand[case_idx]);
+        let sims = std::mem::take(&mut per_case_sims[case_idx]);
         let j_verdicts = std::mem::take(&mut per_case_judge[case_idx]);
         b_trials.sort_by_key(|t| t.trial_index);
         c_trials.sort_by_key(|t| t.trial_index);
@@ -403,6 +432,15 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
             judge_cost += v.cost_usd;
         }
 
+        let case_sim = if sims.is_empty() {
+            0.0
+        } else {
+            let s: f64 = sims.iter().sum();
+            sim_sum += s;
+            sim_count += sims.len();
+            s / sims.len() as f64
+        };
+
         let candidate_all_passed = c_trials.iter().all(|t| t.check.passed);
         if candidate_all_passed {
             cand_all_passed_cases += 1;
@@ -413,6 +451,7 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
             baseline_trials: b_trials,
             candidate_trials: c_trials,
             judge_verdicts: j_verdicts,
+            avg_semantic_similarity: case_sim,
             candidate_all_passed,
         });
     }
@@ -421,6 +460,11 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     let baseline_pass_rate = base_passes as f64 / total_runs_per_model as f64;
     let candidate_pass_rate = cand_passes as f64 / total_runs_per_model as f64;
     let candidate_pass_k_rate = cand_all_passed_cases as f64 / total_cases.max(1) as f64;
+    let avg_semantic_similarity = if sim_count == 0 {
+        0.0
+    } else {
+        sim_sum / sim_count as f64
+    };
 
     let judge_summary = judge_ctx.map(|(_, _, spec)| {
         let total = (judge_cand_wins + judge_ties + judge_base_wins).max(1);
@@ -439,6 +483,11 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
         None => true,
     };
 
+    let sim_ok = match cfg.gate.min_semantic_similarity {
+        Some(min_sim) => avg_semantic_similarity >= min_sim,
+        None => true,
+    };
+
     let cost_ok = match cfg.gate.max_cost_increase_pct {
         Some(max_inc) => {
             let delta = if base_cost > f64::EPSILON {
@@ -454,24 +503,31 @@ pub async fn run_eval(cfg: &DriftGateConfig, opts: EvalOptions) -> Result<EvalSu
     let passed_gate = candidate_pass_rate >= cfg.gate.min_deterministic_pass
         && candidate_pass_k_rate >= cfg.gate.min_pass_k
         && judge_ok
+        && sim_ok
         && cost_ok;
 
-    Ok(EvalSummary {
+    let mut summary = EvalSummary {
         baseline_model: cfg.models.baseline.clone(),
         candidate_model: cfg.models.candidate.clone(),
         total_cases,
         trials_per_case: trials,
         concurrency: cfg.execution.concurrency,
         max_rpm: cfg.execution.max_rpm,
+        temperature: effective_temp,
         baseline_pass_rate,
         candidate_pass_rate,
         candidate_pass_k_rate,
+        avg_semantic_similarity,
         baseline_total_cost_usd: base_cost,
         candidate_total_cost_usd: cand_cost,
         baseline_latency: LatencyStats::from_samples(&base_latencies),
         candidate_latency: LatencyStats::from_samples(&cand_latencies),
         judge: judge_summary,
+        recommendations: Vec::new(),
         passed_gate,
         cases: comparisons,
-    })
+    };
+
+    summary.recommendations = generate_recommendations(&summary);
+    Ok(summary)
 }

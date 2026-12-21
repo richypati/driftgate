@@ -70,6 +70,10 @@ pub fn render_markdown(summary: &EvalSummary) -> String {
         summary.trials_per_case,
         summary.candidate_pass_k_rate * 100.0
     ));
+    md.push_str(&format!(
+        "| Semantic Similarity | — | {:.1}% | Local cosine baseline vs. candidate |\n",
+        summary.avg_semantic_similarity * 100.0
+    ));
     if let Some(j) = &summary.judge {
         md.push_str(&format!(
             "| Blind Judge Win/Tie | — | {:.1}% | {} Wins · {} Ties · {} Losses |\n",
@@ -94,8 +98,8 @@ pub fn render_markdown(summary: &EvalSummary) -> String {
     ));
 
     md.push_str("## Case-by-Case Breakdown\n\n");
-    md.push_str("| Case ID | Status | Deterministic | Judge Verdict | Notes |\n");
-    md.push_str("| --- | --- | --- | --- | --- |\n");
+    md.push_str("| Case ID | Status | Deterministic | Similarity | Judge Verdict | Notes |\n");
+    md.push_str("| --- | --- | --- | ---: | --- | --- |\n");
     for c in &summary.cases {
         let judge_lost = c
             .judge_verdicts
@@ -131,13 +135,21 @@ pub fn render_markdown(summary: &EvalSummary) -> String {
         };
 
         md.push_str(&format!(
-            "| `{}` | **{}** | {} | {} | {} |\n",
+            "| `{}` | **{}** | {} | {:.0}% | {} | {} |\n",
             c.case_id,
             status,
             det_str,
+            c.avg_semantic_similarity * 100.0,
             judge_str,
             note.replace('|', "\\|")
         ));
+    }
+
+    if !summary.recommendations.is_empty() {
+        md.push_str("\n## Prompt & Config Recommendations\n\n");
+        for rec in &summary.recommendations {
+            md.push_str(&format!("- {rec}\n"));
+        }
     }
 
     md
@@ -160,6 +172,19 @@ pub fn render_html(summary: &EvalSummary) -> String {
             j.baseline_wins
         ),
         None => "<div class=\"kpi\"><div class=\"label\">Blind Judge</div><div class=\"val\">Disabled</div><div class=\"sub\">Configure models.judge</div></div>".to_string(),
+    };
+
+    let recs_html = if summary.recommendations.is_empty() {
+        String::new()
+    } else {
+        let items: String = summary
+            .recommendations
+            .iter()
+            .map(|r| format!("<li>{}</li>", escape_html(r)))
+            .collect();
+        format!(
+            "<div class=\"case\"><div class=\"case-head\"><strong>Prompt &amp; Config Recommendations</strong></div><ul style=\"margin:0;padding-left:18px;font-size:0.84rem;color:var(--muted)\">{items}</ul></div>"
+        )
     };
 
     let mut cases_html = String::new();
@@ -204,7 +229,7 @@ pub fn render_html(summary: &EvalSummary) -> String {
         cases_html.push_str(&format!(
             r#"<div class="case">
   <div class="case-head">
-    <code>{}</code>
+    <code>{} (similarity: {:.0}%)</code>
     {}
   </div>
   <div class="diff-grid">
@@ -214,6 +239,7 @@ pub fn render_html(summary: &EvalSummary) -> String {
   {}
 </div>"#,
             escape_html(&c.case_id),
+            c.avg_semantic_similarity * 100.0,
             badge,
             escape_html(&summary.baseline_model),
             escape_html(base_out),
@@ -244,7 +270,7 @@ pub fn render_html(summary: &EvalSummary) -> String {
   .verdict.pass {{ color:var(--pass); font-weight:700; font-size:1.1rem; }}
   .verdict.fail {{ color:var(--fail); font-weight:700; font-size:1.1rem; }}
   .meta {{ color:var(--muted); font-size:0.85rem; margin-top:4px; }}
-  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:18px 0; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:18px 0; }}
   .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }}
   .kpi .label {{ font-size:0.78rem; color:var(--muted); }}
   .kpi .val {{ font-size:1.4rem; font-weight:700; font-family:ui-monospace,monospace; margin:4px 0; }}
@@ -274,10 +300,12 @@ pub fn render_html(summary: &EvalSummary) -> String {
     <div class="kpis">
       <div class="kpi"><div class="label">Deterministic Pass</div><div class="val">{det:.1}%</div><div class="sub">Baseline: {base_det:.1}%</div></div>
       <div class="kpi"><div class="label">Consistency (pass^{trials})</div><div class="val">{pass_k:.1}%</div><div class="sub">All {trials} trials passing</div></div>
+      <div class="kpi"><div class="label">Semantic Similarity</div><div class="val">{sim:.1}%</div><div class="sub">Local cosine vs baseline</div></div>
       {judge_kpi}
       <div class="kpi"><div class="label">Cost &amp; P95 Latency</div><div class="val">{cost_delta:+.1}%</div><div class="sub">P95: {base_p95}ms → {cand_p95}ms</div></div>
     </div>
 
+    {recs_html}
     {cases_html}
   </div>
 </body>
@@ -292,10 +320,12 @@ pub fn render_html(summary: &EvalSummary) -> String {
         det = summary.candidate_pass_rate * 100.0,
         base_det = summary.baseline_pass_rate * 100.0,
         pass_k = summary.candidate_pass_k_rate * 100.0,
+        sim = summary.avg_semantic_similarity * 100.0,
         judge_kpi = judge_kpi,
         cost_delta = summary.cost_delta_pct(),
         base_p95 = summary.baseline_latency.p95_ms,
         cand_p95 = summary.candidate_latency.p95_ms,
+        recs_html = recs_html,
         cases_html = cases_html
     )
 }

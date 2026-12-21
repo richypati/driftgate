@@ -10,6 +10,7 @@ use std::fs;
 pub struct DeterministicCheckResult {
     pub passed: bool,
     pub schema_valid: bool,
+    pub had_markdown_fences: bool,
     pub missing_fields: Vec<String>,
     pub missing_entities: Vec<String>,
     pub errors: Vec<String>,
@@ -18,6 +19,7 @@ pub struct DeterministicCheckResult {
 pub struct DeterministicVerifier {
     schema: Option<Validator>,
     required_fields: Vec<String>,
+    strip_markdown_fences: bool,
 }
 
 impl DeterministicVerifier {
@@ -41,6 +43,7 @@ impl DeterministicVerifier {
         Ok(Self {
             schema,
             required_fields: cfg.required_fields.clone(),
+            strip_markdown_fences: cfg.strip_markdown_fences,
         })
     }
 
@@ -49,9 +52,17 @@ impl DeterministicVerifier {
         let mut missing_fields = Vec::new();
         let mut schema_valid = true;
 
+        let trimmed = output.trim();
+        let had_markdown_fences = trimmed.contains("```");
+        let candidate_json_str = if self.strip_markdown_fences {
+            extract_fenced_block(trimmed).unwrap_or(trimmed)
+        } else {
+            trimmed
+        };
+
         let needs_json = self.schema.is_some() || !self.required_fields.is_empty();
         if needs_json {
-            match serde_json::from_str::<Value>(output.trim()) {
+            match serde_json::from_str::<Value>(candidate_json_str) {
                 Ok(parsed) => {
                     if let Some(validator) = &self.schema {
                         for err in validator.iter_errors(&parsed) {
@@ -69,7 +80,9 @@ impl DeterministicVerifier {
                             }
                         } else {
                             schema_valid = false;
-                            errors.push("expected top-level JSON object for required_fields".to_string());
+                            errors.push(
+                                "expected top-level JSON object for required_fields".to_string(),
+                            );
                         }
                     }
                 }
@@ -93,11 +106,20 @@ impl DeterministicVerifier {
         DeterministicCheckResult {
             passed,
             schema_valid,
+            had_markdown_fences,
             missing_fields,
             missing_entities,
             errors,
         }
     }
+}
+
+fn extract_fenced_block(text: &str) -> Option<&str> {
+    let start = text.find("```")?;
+    let after_open = &text[start + 3..];
+    let after_lang = after_open.find('\n').map(|i| &after_open[i + 1..])?;
+    let end = after_lang.find("```")?;
+    Some(after_lang[..end].trim())
 }
 
 #[cfg(test)]
@@ -118,6 +140,7 @@ mod tests {
         let cfg = ChecksConfig {
             json_schema: Some(schema_file.path().to_path_buf()),
             required_fields: vec!["summary".to_string()],
+            strip_markdown_fences: false,
         };
         let verifier = DeterministicVerifier::from_config(&cfg).unwrap();
         let case = TestCase {
@@ -136,5 +159,27 @@ mod tests {
         assert!(!bad_res.passed);
         assert!(!bad_res.schema_valid);
         assert!(!bad_res.errors.is_empty());
+    }
+
+    #[test]
+    fn strips_fenced_json_when_configured() {
+        let cfg = ChecksConfig {
+            json_schema: None,
+            required_fields: vec!["summary".to_string()],
+            strip_markdown_fences: true,
+        };
+        let verifier = DeterministicVerifier::from_config(&cfg).unwrap();
+        let case = TestCase {
+            id: "t2".into(),
+            system_prompt: None,
+            input: "test".into(),
+            must_contain: vec![],
+            rubric: None,
+        };
+
+        let fenced = "Here you go:\n```json\n{\"summary\":\"clean\"}\n```";
+        let res = verifier.verify(&case, fenced);
+        assert!(res.passed);
+        assert!(res.had_markdown_fences);
     }
 }
