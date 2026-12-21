@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DriftGate — Rust LLM Migration Evaluator (Interactive Mock)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-5xl mx-auto p-4 sm:p-6 space-y-5 min-w-0">
+
+    <!-- Header & Scenario Controls -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 text-xs font-mono font-semibold rounded bg-[var(--primary)] text-[var(--primary-foreground)]">RUST CLI</span>
+            <h1 class="text-lg sm:text-xl font-bold tracking-tight text-[var(--foreground)]">DriftGate — Interactive Simulation</h1>
+          </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
+            Preview how the user interacts with the CLI, how the Rust engine evaluates models concurrently, and what the final Migration Readiness Report looks like.
+          </p>
+        </div>
+        <button id="runBtn" onclick="startSimulation()"
+          class="shrink-0 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer">
+          ▶ Run CLI Simulation
+        </button>
+      </div>
+
+      <!-- Scenario Picker -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[var(--border)]">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-xs font-medium text-[var(--muted-foreground)]">Migration Scenario:</span>
+          <button id="scenPassBtn" onclick="selectScenario('pass')"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer">
+            gpt-4o → gemini-2.5-flash (Safe)
+          </button>
+          <button id="scenFailBtn" onclick="selectScenario('fail')"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer">
+            gpt-4o → candidate-mini-v2 (Regressed)
+          </button>
+        </div>
+        <div id="verdictPill" class="text-xs font-mono font-semibold px-2.5 py-1 rounded-md border w-fit"></div>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1 border-b border-[var(--border)]">
+      <button onclick="switchTab('cli')" id="tab-cli" class="tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-medium transition cursor-pointer">
+        1. Live CLI Simulator
+      </button>
+      <button onclick="switchTab('report')" id="tab-report" class="tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-medium transition cursor-pointer">
+        2. Migration Report (Output)
+      </button>
+      <button onclick="switchTab('inputs')" id="tab-inputs" class="tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-medium transition cursor-pointer">
+        3. User Inputs (Config &amp; Traces)
+      </button>
+      <button onclick="switchTab('arch')" id="tab-arch" class="tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-medium transition cursor-pointer">
+        4. System Behavior &amp; Pipeline
+      </button>
+    </nav>
+
+    <!-- TAB 1: LIVE CLI SIMULATOR -->
+    <section id="panel-cli" class="space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+        <div class="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border)] bg-[var(--content)]">
+          <div class="flex items-center gap-2 text-xs font-mono text-[var(--muted-foreground)]">
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--error)] inline-block"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--warning)] inline-block"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--success)] inline-block"></span>
+            <span class="ml-1">zsh — driftgate v0.1.0 (single Rust binary)</span>
+          </div>
+          <span id="cliStatus" class="text-xs font-mono text-[var(--muted-foreground)]">Ready</span>
+        </div>
+
+        <div class="p-4 space-y-3 font-mono text-xs leading-relaxed overflow-x-auto">
+          <div class="text-[var(--foreground)]">
+            <span class="text-[var(--success)]">$</span> <span id="cliCommand"></span>
+          </div>
+
+          <!-- Progress Bar -->
+          <div id="progressWrap" class="space-y-1.5 pt-1">
+            <div class="flex justify-between text-xs text-[var(--muted-foreground)]">
+              <span id="progressLabel">Idle — click "Run CLI Simulation" to watch execution</span>
+              <span id="progressPct" class="tabular-nums">0%</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-[var(--content)] border border-[var(--border)] overflow-hidden">
+              <div id="progressBar" class="h-full bg-[var(--primary)] transition-all duration-300" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Terminal Output Log -->
+          <pre id="terminalLog" class="text-xs font-mono text-[var(--code-foreground)] whitespace-pre-wrap break-words pt-2 min-h-[210px]"></pre>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5">
+          <div class="font-semibold text-[var(--foreground)]">User Action</div>
+          <p class="text-[var(--muted-foreground)] mt-1">Runs one CLI command locally or in GitHub Actions with a TOML config and a JSONL trace file.</p>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5">
+          <div class="font-semibold text-[var(--foreground)]">System Concurrency</div>
+          <p class="text-[var(--muted-foreground)] mt-1">Tokio async worker pool fires parallel requests with token-bucket rate limiting and automatic retries.</p>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5">
+          <div class="font-semibold text-[var(--foreground)]">CI/CD Enforcement</div>
+          <p class="text-[var(--muted-foreground)] mt-1">Exits with code <code class="font-mono text-[var(--foreground)]">0</code> (safe) or <code class="font-mono text-[var(--foreground)]">1</code> (regression) to automatically block risky model upgrades.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MIGRATION REPORT -->
+    <section id="panel-report" class="hidden space-y-4">
+      <!-- Verdict Banner -->
+      <div id="reportBanner" class="rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div id="reportVerdictTitle" class="text-base font-bold"></div>
+          <p id="reportVerdictDesc" class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-0.5"></p>
+        </div>
+        <div id="reportExitCode" class="text-xs font-mono px-3 py-1.5 rounded-lg border shrink-0 w-fit"></div>
+      </div>
+
+      <!-- KPI Cards -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+          <div class="text-xs text-[var(--muted-foreground)]">Deterministic Pass</div>
+          <div id="kpiDet" class="text-xl font-bold font-mono tabular-nums mt-1"></div>
+          <div id="kpiDetSub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+          <div class="text-xs text-[var(--muted-foreground)]">Consistency (pass^3)</div>
+          <div id="kpiPassK" class="text-xl font-bold font-mono tabular-nums mt-1"></div>
+          <div id="kpiPassKSub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+          <div class="text-xs text-[var(--muted-foreground)]">Blind Judge Win/Tie</div>
+          <div id="kpiJudge" class="text-xl font-bold font-mono tabular-nums mt-1"></div>
+          <div id="kpiJudgeSub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+          <div class="text-xs text-[var(--muted-foreground)]">Cost &amp; P95 Latency</div>
+          <div id="kpiCost" class="text-xl font-bold font-mono tabular-nums mt-1"></div>
+          <div id="kpiLatencySub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></div>
+        </div>
+      </div>
+
+      <!-- Case-by-Case Inspector -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-[var(--foreground)]">Case-by-Case Behavioral Diff</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Click any test case to inspect Baseline vs. Candidate outputs and judge rubric reasoning.</p>
+          </div>
+          <div class="flex gap-1.5 text-xs">
+            <button onclick="filterCases('all')" id="flt-all" class="flt-btn px-2.5 py-1 rounded border cursor-pointer">All</button>
+            <button onclick="filterCases('regressed')" id="flt-regressed" class="flt-btn px-2.5 py-1 rounded border cursor-pointer">Regressions Only</button>
+          </div>
+        </div>
+
+        <div id="caseList" class="space-y-2"></div>
+
+        <!-- Selected Case Detail -->
+        <div id="caseDetail" class="mt-3 pt-4 border-t border-[var(--border)] space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: USER INPUTS -->
+    <section id="panel-inputs" class="hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+          <div class="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--content)] flex items-center justify-between">
+            <span class="text-xs font-mono font-semibold text-[var(--foreground)]">driftgate.toml</span>
+            <span class="text-xs text-[var(--muted-foreground)]">Migration Gate Config</span>
+          </div>
+          <pre class="p-4 text-xs font-mono text-[var(--code-foreground)] overflow-x-auto leading-relaxed">[models]
+baseline  = "openai:gpt-4o"
+candidate = "google:gemini-2.5-flash"
+judge     = "anthropic:claude-3.7-sonnet"
+
+[execution]
+dataset          = "./traces/briefing_agent.jsonl"
+trials_per_case  = 3          # computes pass^3 consistency
+concurrency      = 12         # Tokio async worker pool
+max_rpm          = 60         # token-bucket rate limiter
+randomize_ab     = true       # prevents judge position bias
+
+[checks]
+json_schema      = "./schemas/briefing.schema.json"
+required_fields  = ["summary", "risks", "citations"]
+
+[gate]
+min_deterministic_pass = 0.98
+min_pass_k             = 0.90
+min_judge_win_or_tie   = 0.85
+max_cost_increase_pct  = 0.0</pre>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+          <div class="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--content)] flex items-center justify-between">
+            <span class="text-xs font-mono font-semibold text-[var(--foreground)]">traces/briefing_agent.jsonl</span>
+            <span class="text-xs text-[var(--muted-foreground)]">Real Agent Traces</span>
+          </div>
+          <pre class="p-4 text-xs font-mono text-[var(--code-foreground)] overflow-x-auto leading-relaxed">{
+  "id": "case-01-q3-exec-briefing",
+  "system_prompt": "Summarize financial risks as strict JSON.",
+  "input": "Q3 ARR grew 14% to $42M, churn rose from 3.1% to 4.8%...",
+  "must_contain": ["4.8%", "churn"],
+  "rubric": "Must accurately flag churn increase without inventing numbers."
+}
+{
+  "id": "case-02-incident-triage",
+  "system_prompt": "Analyze stack trace and return root cause JSON.",
+  "input": "TimeoutError: pool exhausted after 30000ms at db.rs:142...",
+  "must_contain": ["connection pool", "db.rs:142"],
+  "rubric": "Identifies pool exhaustion, not network DNS failure."
+}
+{
+  "id": "case-03-policy-logic",
+  "system_prompt": "Determine refund eligibility under SLA rules.",
+  "input": "Enterprise user had 47m downtime (SLA: 99.9% = 43.2m/mo)...",
+  "must_contain": ["eligible", "43.2"],
+  "rubric": "Correctly compares 47m > 43.2m threshold."
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SYSTEM PIPELINE -->
+    <section id="panel-arch" class="hidden space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-[var(--foreground)]">End-to-End Rust Execution Pipeline</h2>
+          <p class="text-xs text-[var(--muted-foreground)] mt-0.5">How DriftGate transforms a config + trace file into a statistically sound Migrate / Hold decision.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+          <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+            <div class="font-mono font-bold text-[var(--primary)]">01. Ingest</div>
+            <div class="font-semibold">Config &amp; Traces</div>
+            <p class="text-[var(--muted-foreground)]">Validates <code class="font-mono">driftgate.toml</code> and streams JSONL test cases using <code class="font-mono">serde</code>.</p>
+          </div>
+          <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+            <div class="font-mono font-bold text-[var(--primary)]">02. Execute</div>
+            <div class="font-semibold">Tokio Worker Pool</div>
+            <p class="text-[var(--muted-foreground)]">Runs Baseline &amp; Candidate across <em>k</em> trials concurrently with rate limits &amp; backoff.</p>
+          </div>
+          <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+            <div class="font-mono font-bold text-[var(--primary)]">03. Verify</div>
+            <div class="font-semibold">Deterministic Checks</div>
+            <p class="text-[var(--muted-foreground)]">Validates JSON Schema, required entities, regex rules, latency, and token cost locally.</p>
+          </div>
+          <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+            <div class="font-mono font-bold text-[var(--primary)]">04. Judge</div>
+            <div class="font-semibold">Blind Pairwise A/B</div>
+            <p class="text-[var(--muted-foreground)]">Shuffles Model A/B order per case and scores reasoning &amp; accuracy on a structured rubric.</p>
+          </div>
+          <div class="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--content)] space-y-1.5">
+            <div class="font-mono font-bold text-[var(--primary)]">05. Gate</div>
+            <div class="font-semibold">Report &amp; Exit Code</div>
+            <p class="text-[var(--muted-foreground)]">Computes <code class="font-mono">pass^k</code>, emits HTML/Markdown report, returns exit <code class="font-mono">0</code> or <code class="font-mono">1</code>.</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border)] text-xs">
+          <div class="space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Why Rust shines here (CV talking points)</div>
+            <ul class="list-disc pl-4 text-[var(--muted-foreground)] space-y-1">
+              <li><strong>Single static binary:</strong> Zero Python/Node dependency hell in CI/CD pipelines.</li>
+              <li><strong>Bounded concurrency:</strong> Tokio <code class="font-mono">Semaphore</code> + rate-limit pool handles hundreds of concurrent LLM calls cleanly.</li>
+              <li><strong>Type-safe provider abstraction:</strong> Unified <code class="font-mono">LlmProvider</code> trait for OpenAI, Anthropic, Gemini, and local Ollama.</li>
+            </ul>
+          </div>
+          <div class="space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">Why hiring managers care</div>
+            <ul class="list-disc pl-4 text-[var(--muted-foreground)] space-y-1">
+              <li>Directly solves <strong>silent prompt/model regressions</strong> when upgrading LLMs.</li>
+              <li>Eliminates single-run luck via <strong>pass^k consistency</strong> and judge order randomization.</li>
+              <li>Combines <strong>cost, latency, and accuracy</strong> into one objective migration gate.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const SCENARIOS = {
+      pass: {
+        cmd: "driftgate eval --config driftgate.toml --baseline openai:gpt-4o --candidate google:gemini-2.5-flash --trials 3",
+        verdict: "SAFE TO MIGRATE",
+        exitCode: 0,
+        passed: true,
+        summaryDesc: "Candidate meets all accuracy, schema, and pass^3 consistency thresholds while cutting cost by 68% and P95 latency by 52%.",
+        kpi: {
+          det: "100%", detSub: "30/30 schema & fact checks",
+          passK: "96.7%", passKSub: "Threshold ≥ 90.0% (k=3)",
+          judge: "93.3%", judgeSub: "11 Wins · 17 Ties · 2 Losses",
+          cost: "-68%", latencySub: "P95: 2.4s → 1.15s (-52%)"
+        },
+        logs: [
+          "[00:00.02] Loaded driftgate.toml (10 cases × 3 trials × 2 models = 60 runs)",
+          "[00:00.05] Spawning Tokio worker pool (concurrency=12, rate_limit=60 rpm)",
+          "[00:01.18] ✓ Baseline openai:gpt-4o completed 30/30 runs (P95: 2.40s, $0.142)",
+          "[00:01.72] ✓ Candidate google:gemini-2.5-flash completed 30/30 runs (P95: 1.15s, $0.045)",
+          "[00:01.75] Running deterministic checks (JSON Schema + required entities)...",
+          "[00:01.76]   → Baseline: 30/30 passed | Candidate: 30/30 passed",
+          "[00:03.10] Running blind pairwise judge (claude-3.7-sonnet, randomized A/B order)...",
+          "[00:03.12]   → Candidate Win/Tie Rate: 93.3% (Threshold: 85.0%) ✓",
+          "[00:03.12]   → Consistency pass^3:     96.7% (Threshold: 90.0%) ✓",
+          "[00:03.13] Wrote report → ./reports/migration-2026-12-20.html",
+          "",
+          "VERDICT: PASS — SAFE TO MIGRATE (exit code 0)"
+        ],
+        cases: [
+          {
+            id: "case-01-q3-exec-briefing",
+            title: "Q3 Financial Briefing Extraction",
+            status: "improved",
+            det: "PASS",
+            passK: "3/3",
+            judge: "Candidate Win",
+            baselineOut: '{"summary":"Q3 ARR reached $42M (+14%).","risks":["Churn increased to 4.8%"],"citations":["Q3 report"]}',
+            candidateOut: '{"summary":"Q3 ARR grew 14% to $42M, offset by rising churn.","risks":["Churn rose from 3.1% to 4.8% (+1.7pp)"],"citations":["Q3 report: ARR & Churn"]}',
+            judgeNote: "Candidate captured both baseline (3.1%) and new churn (4.8%) with clearer delta while keeping strict JSON validity."
+          },
+          {
+            id: "case-02-incident-triage",
+            title: "DB Pool Exhaustion Root Cause",
+            status: "tie",
+            det: "PASS",
+            passK: "3/3",
+            judge: "Tie",
+            baselineOut: '{"root_cause":"Postgres connection pool exhausted at db.rs:142","action":"Increase pool size & audit unclosed txns"}',
+            candidateOut: '{"root_cause":"Connection pool exhaustion (30s timeout) in db.rs:142","action":"Inspect long-running queries and pool cap"}',
+            judgeNote: "Both models accurately pinpointed pool exhaustion at db.rs:142 with actionable next steps."
+          },
+          {
+            id: "case-03-policy-logic",
+            title: "SLA Refund Math Verification",
+            status: "tie",
+            det: "PASS",
+            passK: "3/3",
+            judge: "Tie",
+            baselineOut: '{"eligible":true,"reason":"47m downtime exceeds 99.9% SLA budget of 43.2m/month."}',
+            candidateOut: '{"eligible":true,"reason":"Downtime (47m) > 43.2m monthly SLA allowance (99.9%)."}',
+            judgeNote: "Both models computed the exact 43.2m threshold and returned eligible=true across all 3 trials."
+          }
+        ]
+      },
+      fail: {
+        cmd: "driftgate eval --config driftgate.toml --baseline openai:gpt-4o --candidate vendor:candidate-mini-v2 --trials 3",
+        verdict: "HOLD — REGRESSION DETECTED",
+        exitCode: 1,
+        passed: false,
+        summaryDesc: "Candidate is 74% cheaper, but failed 2 critical checks: SLA math logic flipped on 2/3 trials and schema validation failed once.",
+        kpi: {
+          det: "90.0%", detSub: "27/30 checks (Threshold ≥ 98%)",
+          passK: "70.0%", passKSub: "Threshold ≥ 90.0% (k=3) ✗",
+          judge: "73.3%", judgeSub: "4 Wins · 18 Ties · 8 Losses ✗",
+          cost: "-74%", latencySub: "P95: 2.4s → 0.92s (-62%)"
+        },
+        logs: [
+          "[00:00.02] Loaded driftgate.toml (10 cases × 3 trials × 2 models = 60 runs)",
+          "[00:00.05] Spawning Tokio worker pool (concurrency=12, rate_limit=60 rpm)",
+          "[00:01.14] ✓ Baseline openai:gpt-4o completed 30/30 runs (P95: 2.40s, $0.142)",
+          "[00:01.48] ✓ Candidate vendor:candidate-mini-v2 completed 30/30 runs (P95: 0.92s, $0.037)",
+          "[00:01.50] Running deterministic checks (JSON Schema + required entities)...",
+          "[00:01.51]   → Baseline: 30/30 passed | Candidate: 27/30 passed (3 schema/fact failures) ✗",
+          "[00:02.88] Running blind pairwise judge (claude-3.7-sonnet, randomized A/B order)...",
+          "[00:02.90]   → Candidate Win/Tie Rate: 73.3% (Threshold: 85.0%) ✗",
+          "[00:02.90]   → Consistency pass^3:     70.0% (Threshold: 90.0%) ✗",
+          "[00:02.91] Wrote report → ./reports/migration-2026-12-20.html",
+          "",
+          "VERDICT: FAIL — HOLD MIGRATION (exit code 1)"
+        ],
+        cases: [
+          {
+            id: "case-03-policy-logic",
+            title: "SLA Refund Math Verification",
+            status: "regressed",
+            det: "FAIL (1/3)",
+            passK: "1/3",
+            judge: "Baseline Win",
+            baselineOut: '{"eligible":true,"reason":"47m downtime exceeds 99.9% SLA budget of 43.2m/month."}',
+            candidateOut: '{"eligible":false,"reason":"47m is under 1 hour, so within standard 99.9% SLA."}',
+            judgeNote: "REGRESSION: Candidate hallucinated a 1-hour SLA threshold instead of calculating 0.1% of 30 days (43.2m). Failed 2 of 3 trials."
+          },
+          {
+            id: "case-02-incident-triage",
+            title: "DB Pool Exhaustion Root Cause",
+            status: "regressed",
+            det: "FAIL (Schema)",
+            passK: "2/3",
+            judge: "Baseline Win",
+            baselineOut: '{"root_cause":"Postgres connection pool exhausted at db.rs:142","action":"Increase pool size & audit unclosed txns"}',
+            candidateOut: 'Sure! The error looks like a database timeout in db.rs. (invalid JSON — wrapped in markdown prose)',
+            judgeNote: "REGRESSION: Violated strict JSON schema on trial #2 by emitting conversational prose outside the JSON object."
+          },
+          {
+            id: "case-01-q3-exec-briefing",
+            title: "Q3 Financial Briefing Extraction",
+            status: "tie",
+            det: "PASS",
+            passK: "3/3",
+            judge: "Tie",
+            baselineOut: '{"summary":"Q3 ARR reached $42M (+14%).","risks":["Churn increased to 4.8%"],"citations":["Q3 report"]}',
+            candidateOut: '{"summary":"ARR grew 14% to $42M in Q3.","risks":["Churn rose to 4.8%"],"citations":["Q3 report"]}',
+            judgeNote: "Equivalent accuracy and schema compliance on straightforward extraction."
+          }
+        ]
+      }
+    };
+
+    let currentScenario = 'pass';
+    let currentTab = 'cli';
+    let currentFilter = 'all';
+    let selectedCaseId = null;
+    let simTimer = null;
+
+    function selectScenario(key) {
+      currentScenario = key;
+      const s = SCENARIOS[key];
+      selectedCaseId = s.cases[0].id;
+      updateScenarioButtons();
+      renderReport();
+      resetTerminal();
+      startSimulation();
+    }
+
+    function updateScenarioButtons() {
+      const passBtn = document.getElementById('scenPassBtn');
+      const failBtn = document.getElementById('scenFailBtn');
+      const pill = document.getElementById('verdictPill');
+      const s = SCENARIOS[currentScenario];
+
+      const activeCls = 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]';
+      const idleCls = 'bg-[var(--content)] text-[var(--foreground)] border-[var(--border)]';
+
+      passBtn.className = `px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${currentScenario === 'pass' ? activeCls : idleCls}`;
+      failBtn.className = `px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${currentScenario === 'fail' ? activeCls : idleCls}`;
+
+      pill.textContent = `${s.verdict} (exit ${s.exitCode})`;
+      pill.style.color = s.passed ? 'var(--success)' : 'var(--error)';
+      pill.style.borderColor = s.passed ? 'var(--success)' : 'var(--error)';
+    }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      ['cli', 'report', 'inputs', 'arch'].forEach(t => {
+        document.getElementById(`panel-${t}`).classList.toggle('hidden', t !== tab);
+        const btn = document.getElementById(`tab-${t}`);
+        if (t === tab) {
+          btn.className = 'tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-semibold bg-[var(--card)] text-[var(--foreground)] border border-b-0 border-[var(--border)] cursor-pointer';
+        } else {
+          btn.className = 'tab-btn px-3.5 py-2 rounded-t-lg text-xs sm:text-sm font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer';
+        }
+      });
+    }
+
+    function resetTerminal() {
+      if (simTimer) clearInterval(simTimer);
+      const s = SCENARIOS[currentScenario];
+      document.getElementById('cliCommand').textContent = s.cmd;
+      document.getElementById('terminalLog').textContent = '';
+      document.getElementById('progressBar').style.width = '0%';
+      document.getElementById('progressPct').textContent = '0%';
+      document.getElementById('progressLabel').textContent = 'Starting workers...';
+      document.getElementById('cliStatus').textContent = 'Running...';
+    }
+
+    function startSimulation() {
+      switchTab('cli');
+      resetTerminal();
+      const s = SCENARIOS[currentScenario];
+      const logEl = document.getElementById('terminalLog');
+      const bar = document.getElementById('progressBar');
+      const pct = document.getElementById('progressPct');
+      const lbl = document.getElementById('progressLabel');
+      const st = document.getElementById('cliStatus');
+
+      let idx = 0;
+      simTimer = setInterval(() => {
+        if (idx >= s.logs.length) {
+          clearInterval(simTimer);
+          bar.style.width = '100%';
+          pct.textContent = '100%';
+          lbl.textContent = `Done — ${s.verdict} (switch to Tab 2 to inspect report)`;
+          st.textContent = `Exit ${s.exitCode}`;
+          st.style.color = s.passed ? 'var(--success)' : 'var(--error)';
+          return;
+        }
+        logEl.textContent += (idx > 0 ? '\n' : '') + s.logs[idx];
+        idx++;
+        const p = Math.round((idx / s.logs.length) * 100);
+        bar.style.width = `${p}%`;
+        pct.textContent = `${p}%`;
+        lbl.textContent = idx < 4 ? 'Running concurrent Tokio workers...' : idx < 7 ? 'Evaluating deterministic checks...' : 'Running blind pairwise LLM judge...';
+      }, 240);
+    }
+
+    function filterCases(f) {
+      currentFilter = f;
+      renderCaseList();
+    }
+
+    function renderReport() {
+      const s = SCENARIOS[currentScenario];
+      const banner = document.getElementById('reportBanner');
+      banner.style.borderColor = s.passed ? 'var(--success)' : 'var(--error)';
+      banner.style.backgroundColor = 'var(--card)';
+
+      const title = document.getElementById('reportVerdictTitle');
+      title.textContent = s.verdict;
+      title.style.color = s.passed ? 'var(--success)' : 'var(--error)';
+
+      document.getElementById('reportVerdictDesc').textContent = s.summaryDesc;
+      const ec = document.getElementById('reportExitCode');
+      ec.textContent = `CI Exit Code: ${s.exitCode}`;
+      ec.style.color = s.passed ? 'var(--success)' : 'var(--error)';
+      ec.style.borderColor = s.passed ? 'var(--success)' : 'var(--error)';
+
+      document.getElementById('kpiDet').textContent = s.kpi.det;
+      document.getElementById('kpiDetSub').textContent = s.kpi.detSub;
+      document.getElementById('kpiPassK').textContent = s.kpi.passK;
+      document.getElementById('kpiPassKSub').textContent = s.kpi.passKSub;
+      document.getElementById('kpiJudge').textContent = s.kpi.judge;
+      document.getElementById('kpiJudgeSub').textContent = s.kpi.judgeSub;
+      document.getElementById('kpiCost').textContent = s.kpi.cost;
+      document.getElementById('kpiLatencySub').textContent = s.kpi.latencySub;
+
+      renderCaseList();
+    }
+
+    function renderCaseList() {
+      const s = SCENARIOS[currentScenario];
+      const list = document.getElementById('caseList');
+
+      ['all', 'regressed'].forEach(f => {
+        const b = document.getElementById(`flt-${f}`);
+        b.className = f === currentFilter
+          ? 'flt-btn px-2.5 py-1 rounded border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer'
+          : 'flt-btn px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] cursor-pointer';
+      });
+
+      const filtered = s.cases.filter(c => currentFilter === 'all' || c.status === 'regressed');
+      if (filtered.length === 0) {
+        list.innerHTML = '<div class="text-xs text-[var(--muted-foreground)] p-3 rounded-lg bg-[var(--content)] border border-[var(--border)]">No regressions found in this scenario.</div>';
+        document.getElementById('caseDetail').innerHTML = '';
+        return;
+      }
+      if (!filtered.some(c => c.id === selectedCaseId)) {
+        selectedCaseId = filtered[0].id;
+      }
+
+      list.innerHTML = filtered.map(c => {
+        const isSel = c.id === selectedCaseId;
+        const badgeColor = c.status === 'regressed' ? 'var(--error)' : c.status === 'improved' ? 'var(--success)' : 'var(--muted-foreground)';
+        return `
+          <button onclick="selectCase('${c.id}')"
+            class="w-full text-left p-3 rounded-lg border transition flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer ${isSel ? 'border-[var(--primary)] bg-[var(--content)]' : 'border-[var(--border)] bg-[var(--card)] hover:bg-[var(--content)]'}">
+            <div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)]">${c.id}</div>
+              <div class="text-sm font-semibold text-[var(--foreground)]">${c.title}</div>
+            </div>
+            <div class="flex items-center gap-2 text-xs font-mono flex-wrap">
+              <span class="px-2 py-0.5 rounded border border-[var(--border)]">Schema: ${c.det}</span>
+              <span class="px-2 py-0.5 rounded border border-[var(--border)]">pass^3: ${c.passK}</span>
+              <span class="px-2 py-0.5 rounded border font-semibold" style="color:${badgeColor}; border-color:${badgeColor}">${c.judge}</span>
+            </div>
+          </button>`;
+      }).join('');
+
+      renderCaseDetail();
+    }
+
+    function selectCase(id) {
+      selectedCaseId = id;
+      renderCaseList();
+    }
+
+    function renderCaseDetail() {
+      const s = SCENARIOS[currentScenario];
+      const c = s.cases.find(x => x.id === selectedCaseId);
+      const detail = document.getElementById('caseDetail');
+      if (!c) { detail.innerHTML = ''; return; }
+
+      const isReg = c.status === 'regressed';
+      detail.innerHTML = `
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="text-xs font-mono font-semibold text-[var(--foreground)]">Inspecting: ${c.id}</div>
+          <span class="text-xs font-semibold" style="color:${isReg ? 'var(--error)' : 'var(--success)'}">Judge Verdict: ${c.judge}</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 space-y-1.5">
+            <div class="text-xs font-mono text-[var(--muted-foreground)]">Baseline Output (gpt-4o)</div>
+            <pre class="text-xs font-mono text-[var(--code-foreground)] whitespace-pre-wrap break-words">${c.baselineOut}</pre>
+          </div>
+          <div class="rounded-lg border p-3 space-y-1.5 bg-[var(--content)]" style="border-color:${isReg ? 'var(--error)' : 'var(--border)'}">
+            <div class="text-xs font-mono text-[var(--muted-foreground)]">Candidate Output</div>
+            <pre class="text-xs font-mono text-[var(--code-foreground)] whitespace-pre-wrap break-words">${c.candidateOut}</pre>
+          </div>
+        </div>
+        <div class="rounded-lg border border-[var(--border)] bg-[var(--content)] p-3 text-xs">
+          <span class="font-semibold text-[var(--foreground)]">Blind Pairwise Judge Reasoning: </span>
+          <span class="text-[var(--muted-foreground)]">${c.judgeNote}</span>
+        </div>`;
+    }
+
+    // Initialize
+    switchTab('cli');
+    selectScenario('pass');
+  </script>
+</body>
+</html>
