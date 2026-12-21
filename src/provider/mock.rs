@@ -9,12 +9,37 @@ use std::time::Duration;
 /// - `mock:candidate-pass`: accurate, faster, lower cost
 /// - `mock:candidate-fail`: introduces a deliberate regression on SLA/math cases
 /// - `mock:candidate-bad-schema`: emits non-JSON prose on incident triage cases
+/// - `mock:judge`: blind pairwise judge that inspects Response A vs Response B
 #[derive(Debug, Default)]
 pub struct MockProvider;
 
 impl MockProvider {
     pub fn new() -> Self {
         Self
+    }
+}
+
+fn evaluate_mock_judge(prompt: &str) -> String {
+    let Some((_, rest)) = prompt.split_once("Response A:\n") else {
+        return r#"{"winner":"TIE","reason":"Both responses appear equivalent."}"#.to_string();
+    };
+    let Some((resp_a, after_a)) = rest.split_once("\n\nResponse B:\n") else {
+        return r#"{"winner":"TIE","reason":"Both responses appear equivalent."}"#.to_string();
+    };
+    let resp_b = after_a
+        .split("\n\nReturn ONLY JSON:")
+        .next()
+        .unwrap_or(after_a);
+
+    let a_bad = resp_a.contains("\"eligible\":false") || !resp_a.trim().starts_with('{');
+    let b_bad = resp_b.contains("\"eligible\":false") || !resp_b.trim().starts_with('{');
+
+    if a_bad && !b_bad {
+        r#"{"winner":"B","reason":"Response B satisfies accuracy and strict JSON constraints while Response A regressed."}"#.to_string()
+    } else if b_bad && !a_bad {
+        r#"{"winner":"A","reason":"Response A satisfies accuracy and strict JSON constraints while Response B regressed."}"#.to_string()
+    } else {
+        r#"{"winner":"TIE","reason":"Both responses accurately satisfy the rubric and JSON format."}"#.to_string()
     }
 }
 
@@ -30,10 +55,22 @@ impl LlmProvider for MockProvider {
             "candidate-pass" => (20, 0.0014),
             "candidate-fail" => (18, 0.0011),
             "candidate-bad-schema" => (15, 0.0010),
+            "judge" => (12, 0.0008),
             _ => (25, 0.0020),
         };
 
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+
+        if req.model == "judge" {
+            let content = evaluate_mock_judge(&req.prompt);
+            return Ok(CompletionResponse {
+                content,
+                input_tokens: 180,
+                output_tokens: 32,
+                latency_ms: delay_ms,
+                estimated_cost_usd: cost_usd,
+            });
+        }
 
         let lower = req.prompt.to_lowercase();
         let content = if req.model == "candidate-fail" && lower.contains("sla") {

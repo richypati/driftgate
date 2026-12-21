@@ -32,6 +32,10 @@ enum Commands {
         #[arg(long)]
         candidate: Option<String>,
 
+        /// Override judge model (e.g. openai:gpt-4o or mock:judge)
+        #[arg(long)]
+        judge: Option<String>,
+
         /// Override number of trials per test case
         #[arg(long)]
         trials: Option<usize>,
@@ -61,6 +65,7 @@ async fn run() -> Result<ExitCode> {
             config,
             baseline,
             candidate,
+            judge,
             trials,
             mock,
         } => {
@@ -71,6 +76,9 @@ async fn run() -> Result<ExitCode> {
             if let Some(c) = candidate {
                 cfg.models.candidate = c;
             }
+            if let Some(j) = judge {
+                cfg.models.judge = Some(j);
+            }
             if let Some(t) = trials {
                 cfg.execution.trials_per_case = t;
             }
@@ -80,6 +88,15 @@ async fn run() -> Result<ExitCode> {
                 }
                 if !cfg.models.candidate.starts_with("mock:") {
                     cfg.models.candidate = "mock:candidate-pass".to_string();
+                }
+                if cfg
+                    .models
+                    .judge
+                    .as_deref()
+                    .map(|j| !j.starts_with("mock:"))
+                    .unwrap_or(false)
+                {
+                    cfg.models.judge = Some("mock:judge".to_string());
                 }
             }
             cfg.validate()?;

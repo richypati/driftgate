@@ -1,6 +1,7 @@
 [models]
 baseline  = "mock:baseline"
 candidate = "mock:candidate-pass"
+judge     = "mock:judge"
 
 [execution]
 dataset         = "./traces/briefing_agent.jsonl"

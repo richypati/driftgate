@@ -1,9 +1,10 @@
 use driftgate::config::DriftGateConfig;
+use driftgate::judge::JudgeWinner;
 use driftgate::runner::{run_eval, EvalOptions};
 use std::path::Path;
 
 #[tokio::test]
-async fn mock_candidate_pass_satisfies_migration_gate() {
+async fn mock_candidate_pass_satisfies_migration_gate_with_judge() {
     let cfg = DriftGateConfig::from_file(Path::new("examples/driftgate.toml")).unwrap();
     let summary = run_eval(&cfg, EvalOptions::default()).await.unwrap();
 
@@ -14,10 +15,14 @@ async fn mock_candidate_pass_satisfies_migration_gate() {
     assert_eq!(summary.candidate_pass_k_rate, 1.0);
     assert!(summary.cost_delta_pct() < 0.0);
     assert!(summary.baseline_latency.p95_ms >= summary.candidate_latency.p95_ms);
+
+    let judge = summary.judge.expect("expected judge summary");
+    assert_eq!(judge.baseline_wins, 0);
+    assert_eq!(judge.win_or_tie_rate, 1.0);
 }
 
 #[tokio::test]
-async fn mock_candidate_fail_blocks_migration_gate() {
+async fn mock_candidate_fail_blocks_migration_gate_and_judge_catches_regression() {
     let mut cfg = DriftGateConfig::from_file(Path::new("examples/driftgate.toml")).unwrap();
     cfg.models.candidate = "mock:candidate-fail".to_string();
 
@@ -25,6 +30,20 @@ async fn mock_candidate_fail_blocks_migration_gate() {
 
     assert!(!summary.passed_gate, "expected mock:candidate-fail to fail gate");
     assert!(summary.candidate_pass_k_rate < 0.90);
+
+    let judge = summary.judge.expect("expected judge summary");
+    assert_eq!(judge.baseline_wins, 3, "expected judge to catch all 3 SLA trials");
+    assert!(judge.win_or_tie_rate < 0.85);
+
+    let sla_case = summary
+        .cases
+        .iter()
+        .find(|c| c.case_id == "case-03-policy-logic")
+        .unwrap();
+    assert!(sla_case
+        .judge_verdicts
+        .iter()
+        .all(|v| v.winner == JudgeWinner::BaselineWin));
 }
 
 #[tokio::test]
