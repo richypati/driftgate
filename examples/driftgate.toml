@@ -1,0 +1,16 @@
+[models]
+baseline  = "mock:baseline"
+candidate = "mock:candidate-pass"
+
+[execution]
+dataset         = "./traces/briefing_agent.jsonl"
+trials_per_case = 3
+concurrency     = 8
+max_rpm         = 60
+randomize_ab    = true
+
+[gate]
+min_deterministic_pass = 0.95
+min_pass_k             = 0.90
+min_judge_win_or_tie   = 0.85
+max_cost_increase_pct  = 0.0
