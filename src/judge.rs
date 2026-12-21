@@ -100,6 +100,17 @@ pub async fn evaluate_pair(
     trial_idx: usize,
     randomize_ab: bool,
 ) -> Result<JudgeVerdict> {
+    if baseline_output.trim() == candidate_output.trim() {
+        return Ok(JudgeVerdict {
+            winner: JudgeWinner::Tie,
+            reason: "Baseline and candidate outputs are identical (short-circuited without judge call)."
+                .to_string(),
+            position_swapped: false,
+            latency_ms: 0,
+            cost_usd: 0.0,
+        });
+    }
+
     let swapped = should_swap_ab(&case.id, trial_idx, randomize_ab);
     let prompt = build_judge_prompt(case, baseline_output, candidate_output, swapped);
 
@@ -171,5 +182,23 @@ mod tests {
             strip_code_fences(fenced),
             r#"{"winner":"A","reason":"accurate"}"#
         );
+    }
+
+    #[tokio::test]
+    async fn short_circuits_identical_outputs_to_tie_at_zero_cost() {
+        let provider = crate::provider::mock::MockProvider::new();
+        let case = TestCase {
+            id: "same-1".into(),
+            system_prompt: None,
+            input: "hi".into(),
+            must_contain: vec![],
+            rubric: None,
+        };
+        let v = evaluate_pair(&provider, "judge", &case, "  same  ", "same", 0, true)
+            .await
+            .unwrap();
+        assert_eq!(v.winner, JudgeWinner::Tie);
+        assert_eq!(v.cost_usd, 0.0);
+        assert_eq!(v.latency_ms, 0);
     }
 }
